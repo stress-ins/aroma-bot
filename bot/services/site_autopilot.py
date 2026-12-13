@@ -170,6 +170,10 @@ def stoplist_violations(text: str, lang: str = "ru") -> list[str]:
         m = re.search(pat, low)
         if m:
             out.append(f"клише: «{m.group(0)}»")
+    if lang == "ru" and re.search(r"аромодиагност\w*", low):
+        out.append("орфография: пишите «аромадиагностика» через А")
+    if lang == "en" and re.search(r"[А-Яа-яЁё]", text):
+        out.append("кириллица в английской версии (cyrillic in EN)")
     for pat in medical:
         m = re.search(pat, low)
         if m:
@@ -388,13 +392,14 @@ def _issues_text(issues: list[str]) -> str:
 
 _HARD_RULES = (
     "ЖЁСТКИЕ ПРАВИЛА: никаких «—» (длинное тире), используй точку, двоеточие, точку с запятой; "
+    "пиши «аромадиагностика» строго через «а», никогда не «аромодиагностика»; "
     "никаких клише (безусловно, таким образом, в заключение, представляется, стоит отметить, следует "
     "подчеркнуть, важно отметить, уникальный опыт, погрузиться в мир, раскрыть потенциал, путешествие, "
     "трансформация, гармония); никаких слов: лечит, исцеляет, диагноз, гарантирует (даже с отрицанием); "
     "не обещай медицинского эффекта, пиши про состояние и ощущения как субъективные («многие отмечают», «у меня бывает так», «может быть»), без утверждений о результате; не называй конкретные звуковые "
     "инструменты кроме гонга; цены, длительности, форматы и место бери только из блока фактов, ничего "
-    "не выдумывай, не придумывай отзывы, клиентов, цифры и исследования; пиши от первого лица "
-    "(«я», «у меня»), не «мы» и не «специалист»; без эзотерики и пафоса; чистый текст без markdown, "
+    "не выдумывай, не придумывай отзывы, клиентов, цифры и исследования; пиши от первого лица женского рода "
+    "(«я провела», «у меня»), не «мы» и не «специалист»; без эзотерики и пафоса; чистый текст без markdown, "
     "HTML, списков, звёздочек и решёток."
 )
 
@@ -583,12 +588,24 @@ def _generate_post(*, lang: str, topic: dict, facts: dict, base: dict, cluster: 
             if not hdr_issues:
                 break
             notes.append(f"{lang}: header rewrite: {len(hdr_issues)} проблем")
+            if lang == "en":
+                fix_prompt = (
+                    "Fix the English article title and excerpt. Respond ONLY in natural English (no Cyrillic).\n"
+                    "Issues:\n" + _issues_text(hdr_issues)
+                    + f"\n\nTITLE: {plan['title']}\nEXCERPT: {plan['excerpt']}\n\n"
+                    f"Return exactly two lines TITLE: and EXCERPT: (title max {TITLE_MAX} characters, "
+                    f"excerpt {EXCERPT_MIN + 10}-{EXCERPT_MAX - 10} characters, count characters, no em dashes or clichés)."
+                )
+            else:
+                fix_prompt = (
+                    "Исправь заголовок и анонс статьи. Проблемы:\n" + _issues_text(hdr_issues)
+                    + f"\n\nTITLE: {plan['title']}\nEXCERPT: {plan['excerpt']}\n\nВерни ровно две строки "
+                    f"TITLE: и EXCERPT: (заголовок до {TITLE_MAX} символов, анонс {EXCERPT_MIN + 10}-{EXCERPT_MAX - 10} "
+                    "символов, считай символы, без «—» и клише)."
+                )
             fixed = _header(call_llm(
                 system=sys_arg, max_tokens=400, context=f"site_autopilot/header_fix_{lang}",
-                user="Исправь заголовок и анонс статьи. Проблемы:\n" + _issues_text(hdr_issues)
-                     + f"\n\nTITLE: {plan['title']}\nEXCERPT: {plan['excerpt']}\n\nВерни ровно две строки "
-                     f"TITLE: и EXCERPT: (заголовок до {TITLE_MAX} символов, анонс {EXCERPT_MIN + 10}-{EXCERPT_MAX - 10} "
-                     "символов, считай символы, без «—» и клише)."))
+                user=fix_prompt))
             if fixed:
                 plan = {**plan, "title": fixed[0], "excerpt": fixed[1]}
 
