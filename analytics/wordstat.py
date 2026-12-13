@@ -7,7 +7,9 @@ import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
+from dotenv import dotenv_values
 import httpx
 
 from analytics.base import BaseCollector, SourceResult, TrendItem
@@ -35,11 +37,25 @@ KEYWORDS = [
 ]
 
 
+_DOTENV_PATH = Path(__file__).resolve().parents[1] / ".env"
+_dotenv_cache: dict[str, str | None] = {}
+
+
+def _env(key: str) -> str:
+    val = os.environ.get(key)
+    if val:
+        return val.strip()
+    if not _dotenv_cache:
+        _dotenv_cache.update(dotenv_values(_DOTENV_PATH) if _DOTENV_PATH.exists() else {})
+        _dotenv_cache.setdefault("__loaded__", "1")
+    return (_dotenv_cache.get(key) or "").strip()
+
+
 def _cloud_auth() -> tuple[dict[str, str], str] | None:
     """Return (headers, folder_id) for Yandex Cloud Search API v2 if configured."""
-    folder_id = os.environ.get("YANDEX_CLOUD_FOLDER_ID", "").strip()
-    api_key = os.environ.get("YANDEX_CLOUD_API_KEY", "").strip()
-    iam_token = os.environ.get("YANDEX_CLOUD_IAM_TOKEN", "").strip()
+    folder_id = _env("YANDEX_CLOUD_FOLDER_ID")
+    api_key = _env("YANDEX_CLOUD_API_KEY")
+    iam_token = _env("YANDEX_CLOUD_IAM_TOKEN")
 
     if folder_id and api_key:
         return ({"Authorization": f"Api-Key {api_key}", "Content-Type": "application/json"}, folder_id)
