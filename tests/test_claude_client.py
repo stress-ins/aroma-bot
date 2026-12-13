@@ -220,6 +220,36 @@ def test_replicate_nested_list_output():
         assert result == "Hello world"
 
 
+def test_replicate_uses_gpt41_mini_and_system_prompt():
+    """Replicate LLM endpoint must use openai/gpt-4.1-mini (anthropic/claude-4.5-haiku is 410 Gone)."""
+    fake_resp = MagicMock()
+    fake_resp.status_code = 201
+    fake_resp.raise_for_status = MagicMock()
+    fake_resp.json.return_value = {"status": "succeeded", "output": ["OK"]}
+
+    with (
+        patch("httpx.post", return_value=fake_resp) as post_mock,
+        patch(f"{_MODULE}.settings") as s,
+        patch(f"{_MODULE}._log_cost_sync"),
+        patch(f"{_MODULE}.current_telegram_id", MagicMock(get=MagicMock(return_value=0))),
+    ):
+        s.replicate_api_key = "r8_test"
+        from bot.services.claude_client import _call_replicate_claude
+
+        res = _call_replicate_claude(
+            messages=[{"role": "user", "content": "hi"}],
+            max_tokens=200,
+            system="sys rules",
+            context="test",
+        )
+        assert res == "OK"
+        url = post_mock.call_args.args[0]
+        payload = post_mock.call_args.kwargs["json"]["input"]
+        assert "openai/gpt-4.1-mini/predictions" in url
+        assert payload["system_prompt"] == "sys rules"
+        assert payload["max_completion_tokens"] >= 1024
+
+
 def test_no_fallback_without_keys():
     """When no keys at all → raise immediately."""
     with (

@@ -318,14 +318,14 @@ def _call_replicate_claude(
     payload: dict = {
         "input": {
             "prompt": prompt,
-            "max_tokens": max(max_tokens, 1024),  # Replicate minimum is 1024
+            "max_completion_tokens": max(max_tokens, 1024),
         },
     }
     if system:
-        payload["input"]["system"] = system
+        payload["input"]["system_prompt"] = system
 
     resp = httpx.post(
-        "https://api.replicate.com/v1/models/anthropic/claude-4.5-haiku/predictions",
+        "https://api.replicate.com/v1/models/openai/gpt-4.1-mini/predictions",
         headers={
             "Authorization": f"Token {settings.replicate_api_key}",
             "Content-Type": "application/json",
@@ -360,7 +360,7 @@ def _call_replicate_claude(
         today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         threading.Thread(
             target=_log_cost_sync,
-            args=(today, tid, context, "claude-haiku-4.5/replicate", 0, 0, 0.0),
+            args=(today, tid, context, "gpt-4.1-mini/replicate", 0, 0, 0.0),
             daemon=True,
         ).start()
     except Exception:

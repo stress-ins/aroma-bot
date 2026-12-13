@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -15,18 +17,46 @@ logger = logging.getLogger(__name__)
 
 _executor = ThreadPoolExecutor(max_workers=1)
 
-_BASE = "https://api.wordstat.yandex.net"
+# Yandex Cloud Search API v2 (replaces decommissioned api.wordstat.yandex.net)
+_CLOUD_BASE = "https://searchapi.api.cloud.yandex.net/v2/wordstat"
+_LEGACY_BASE = "https://api.wordstat.yandex.net"
 _TOKEN_URL = "https://oauth.yandex.ru/token"
 
 _token_cache: dict = {"token": "", "expires_at": 0.0}
 
 KEYWORDS = [
     "ароматерапия",
-    "звуковые ванны",
-    "эфирные масла",
-    "медитация",
-    "поющие чаши",
+    "мастер класс по созданию духов",
+    "гонг медитация",
+    "поющие чаши медитация",
+    "саундхилинг",
+    "аромадиагностика",
+    "парфюмерный бар",
 ]
+
+
+def _cloud_auth() -> tuple[dict[str, str], str] | None:
+    """Return (headers, folder_id) for Yandex Cloud Search API v2 if configured."""
+    folder_id = os.environ.get("YANDEX_CLOUD_FOLDER_ID", "").strip()
+    api_key = os.environ.get("YANDEX_CLOUD_API_KEY", "").strip()
+    iam_token = os.environ.get("YANDEX_CLOUD_IAM_TOKEN", "").strip()
+
+    if folder_id and api_key:
+        return ({"Authorization": f"Api-Key {api_key}", "Content-Type": "application/json"}, folder_id)
+    if folder_id and iam_token:
+        return ({"Authorization": f"Bearer {iam_token}", "Content-Type": "application/json"}, folder_id)
+
+    # Optional local yc CLI fallback (dev machines with yc configured)
+    yc_bin = os.environ.get("YC_BIN") or os.path.expanduser("~/yandex-cloud/bin/yc")
+    if os.path.isfile(yc_bin) and os.access(yc_bin, os.X_OK):
+        try:
+            fid = folder_id or subprocess.check_output([yc_bin, "config", "get", "folder-id"], text=True, timeout=5).strip()
+            tok = subprocess.check_output([yc_bin, "iam", "create-token"], text=True, timeout=8).strip()
+            if fid and tok:
+                return ({"Authorization": f"Bearer {tok}", "Content-Type": "application/json"}, fid)
+        except Exception as exc:
+            logger.debug("Wordstat yc CLI auth unavailable: %s", exc)
+    return None
 
 
 def _get_token() -> str:
@@ -48,34 +78,74 @@ def _fmt_count(n: int) -> str:
     return f"{n:,}".replace(",", "\u202f")  # narrow no-break space
 
 
+def fetch_top_requests(phrase: str, *, num_phrases: int = 15, region: str = "225") -> dict:
+    """Query topRequests via Yandex Cloud Search API v2 (returns totalCount + results)."""
+    cloud = _cloud_auth()
+    if not cloud:
+        raise RuntimeError("YANDEX_CLOUD_FOLDER_ID и YANDEX_CLOUD_API_KEY/IAM_TOKEN не заданы")
+    headers, folder_id = cloud
+    resp = httpx.post(
+        f"{_CLOUD_BASE}/topRequests",
+        headers=headers,
+        json={"phrase": phrase, "folderId": folder_id, "numPhrases": num_phrases, "regions": [str(region)]},
+        timeout=15,
+    )
+    resp.raise_for_status()
+    return resp.json()
+
+
+def _fetch_wordstat_cloud(headers: dict[str, str], folder_id: str) -> list[TrendItem]:
+    raw: list[tuple[int, TrendItem]] = []
+    with httpx.Client(timeout=15) as client:
+        for keyword in KEYWORDS:
+            try:
+                resp_top = client.post(
+                    f"{_CLOUD_BASE}/topRequests",
+                    headers=headers,
+                    json={"phrase": keyword, "folderId": folder_id, "numPhrases": 1, "regions": ["225"]},
+                )
+                resp_top.raise_for_status()
+                total = int(resp_top.json().get("totalCount", 0) or 0)
+                time.sleep(0.15)
+                raw.append((total, TrendItem(
+                    title=keyword,
+                    score=f"{_fmt_count(total)} показов/мес",
+                    extra="РФ (Wordstat v2)",
+                )))
+            except Exception as exc:
+                logger.warning("Wordstat Cloud v2 error for '%s': %s", keyword, exc)
+    raw.sort(key=lambda x: x[0], reverse=True)
+    return [item for _, item in raw]
+
+
 def _fetch_wordstat() -> list[TrendItem]:
+    cloud = _cloud_auth()
+    if cloud:
+        return _fetch_wordstat_cloud(*cloud)
+
     token = _get_token()
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
 
     today = datetime.now(timezone.utc)
-    # dynamics: last 3 full months
-    to_date = (today.replace(day=1) - timedelta(days=1))   # last day of previous month
-    from_date = (to_date.replace(day=1) - timedelta(days=62)).replace(day=1)  # 3 months back
+    to_date = (today.replace(day=1) - timedelta(days=1))
+    from_date = (to_date.replace(day=1) - timedelta(days=62)).replace(day=1)
 
     raw: list[tuple[int, TrendItem]] = []
 
     with httpx.Client(timeout=15) as client:
         for keyword in KEYWORDS:
             try:
-                # 1. Current search volume
                 resp_top = client.post(
-                    f"{_BASE}/v1/topRequests",
+                    f"{_LEGACY_BASE}/v1/topRequests",
                     headers=headers,
                     json={"phrase": keyword, "numPhrases": 1, "regions": [225]},
                 )
                 resp_top.raise_for_status()
-                total: int = resp_top.json().get("totalCount", 0)
-
+                total: int = int(resp_top.json().get("totalCount", 0) or 0)
                 time.sleep(0.15)
 
-                # 2. Monthly dynamics for trend calculation
                 resp_dyn = client.post(
-                    f"{_BASE}/v1/dynamics",
+                    f"{_LEGACY_BASE}/v1/dynamics",
                     headers=headers,
                     json={
                         "phrase": keyword,
@@ -87,10 +157,8 @@ def _fetch_wordstat() -> list[TrendItem]:
                 )
                 resp_dyn.raise_for_status()
                 dynamics = resp_dyn.json().get("dynamics", [])
-
                 time.sleep(0.15)
 
-                # Compute trend: last month vs second-to-last
                 trend_str = ""
                 if len(dynamics) >= 2:
                     prev = dynamics[-2]["count"]
@@ -105,7 +173,6 @@ def _fetch_wordstat() -> list[TrendItem]:
                     score=f"{_fmt_count(total)} показов/мес",
                     extra=trend_str,
                 )))
-
             except Exception as exc:
                 logger.warning("Wordstat error for '%s': %s", keyword, exc)
 
@@ -119,10 +186,10 @@ class WordstatCollector(BaseCollector):
     icon = "📊"
 
     async def collect(self) -> SourceResult:
-        if not settings.is_source_enabled("wordstat"):
+        if not _cloud_auth() and not settings.is_source_enabled("wordstat"):
             return SourceResult(
                 source_name=self.source_name, source_key=self.source_key,
-                icon=self.icon, error="YANDEX_CLIENT_ID/SECRET не заданы",
+                icon=self.icon, error="YANDEX_CLOUD_FOLDER_ID/API_KEY или YANDEX_CLIENT_ID/SECRET не заданы",
             )
         try:
             loop = asyncio.get_running_loop()

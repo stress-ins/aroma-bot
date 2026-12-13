@@ -114,7 +114,18 @@ def test_stoplist_ru_catches(text):
 
 
 def test_stoplist_ru_clean_text_passes():
-    assert ap.stoplist_violations("Аромодиагностика: тестируем масла и смотрим на реакции.", "ru") == []
+    assert ap.stoplist_violations("Аромадиагностика: тестируем масла и смотрим на реакции.", "ru") == []
+
+
+def test_stoplist_ru_catches_aromodiagnostika_typo():
+    assert any("аромадиагностика" in v for v in ap.stoplist_violations("Аромодиагностика в Москве.", "ru"))
+
+
+def test_validate_en_rejects_cyrillic():
+    a = _article()
+    a["en"]["title"] = "Гонг-медитация: когда это не поможет"
+    errs = " ".join(ap.validate_article(a, existing_slugs=set()))
+    assert "cyrillic" in errs.lower() or "кириллиц" in errs.lower()
 
 
 @pytest.mark.parametrize("text", [
